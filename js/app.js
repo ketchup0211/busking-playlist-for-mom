@@ -2,7 +2,9 @@
   'use strict';
   const R = window.Recommend;
   const O = R.OPTIONS;
+  const K = window.Keep;
   const KEY = 'busking.v1';
+  const META_KEY = 'busking.meta'; // 이 기기에서만 쓰는 안내 기록 (백업 파일에는 넣지 않음)
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -69,7 +71,7 @@
 
   function persist() {
     if ($('#toast button')) $('#toast').replaceChildren(); // 이후에 바꾼 내용까지 되돌리지 않도록 이전 되돌리기는 닫는다
-    try { localStorage.setItem(KEY, JSON.stringify(state)); return true; } catch {
+    try { localStorage.setItem(KEY, JSON.stringify(state)); askToKeep(); return true; } catch {
       toast('저장하지 못했어요. 브라우저의 저장 공간이나 비공개 모드를 확인해 주세요.');
       return false;
     }
@@ -610,12 +612,17 @@
       }, `‘${s.title}’ 열었어요.`);
       location.hash = 'playlist';
     },
-    export: () => {
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(new Blob([JSON.stringify({ app: 'busking', version: 1, ...state }, null, 2)], { type: 'application/json' }));
-      a.download = `버스킹-백업-${today()}.json`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    export: sendBackup,
+    'show-install': showInstall,
+    'open-outside': openOutside,
+    'copy-link': async () => {
+      try { await navigator.clipboard.writeText(appUrl()); toast('주소를 복사했어요. Safari나 Chrome에 붙여 넣어 주세요.'); }
+      catch { toast(`이 주소를 Safari나 Chrome에 적어 주세요: ${appUrl()}`); }
+    },
+    'close-tip': () => {
+      if (shownTip === 'inapp') inAppClosed = true;
+      else saveMeta({ [`${shownTip}Snooze`]: Date.now() + K.SNOOZE[shownTip] });
+      renderTip();
     },
     import: () => $('#import-file').click(),
   };
@@ -635,11 +642,112 @@
       const raw = JSON.parse(await file.text());
       if (raw?.app !== 'busking' || !Array.isArray(raw.songs)) throw new Error('not a backup');
       change(() => { state = cleanState(raw); if (!state.gig.date) state.gig.date = today(); }, '백업 내용으로 바꿨어요.');
+      markBackup();
       fillGigForm();
     } catch { toast('백업 파일이 아니에요. 이 앱에서 만든 파일을 골라 주세요.'); }
   });
   $('#song-search').addEventListener('input', renderSongs);
   $('.tabs').addEventListener('click', (e) => { if (e.target.closest('a')) $('#toast').replaceChildren(); });
+
+  /* ---------- 노래가 사라지지 않게 ---------- */
+  const env = K.detect(navigator.userAgent, navigator.maxTouchPoints);
+  const installed = () => navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+  const appUrl = () => location.href.split('#')[0];
+  let meta = {};
+  try { meta = JSON.parse(localStorage.getItem(META_KEY)) || {}; } catch { /* 처음 쓰는 기기 */ }
+  function saveMeta(patch) {
+    Object.assign(meta, patch);
+    try { localStorage.setItem(META_KEY, JSON.stringify(meta)); } catch { /* 안내 기록은 없어도 된다 */ }
+  }
+
+  /** 브라우저에 자동으로 지우지 말아 달라고 요청한다. 받아들일지는 브라우저가 정한다. */
+  let asked = false;
+  async function askToKeep() {
+    if (asked || !state.songs.length || !navigator.storage?.persist) return;
+    asked = true;
+    try {
+      const kept = await navigator.storage.persisted() || await navigator.storage.persist();
+      $('#keep-status').textContent = kept ? '이 브라우저는 공간이 부족해도 노래를 자동으로 지우지 않아요.' : '';
+    } catch { /* 지원하지 않는 브라우저 */ }
+  }
+
+  const markBackup = () => { saveMeta({ backupAt: Date.now(), backupOf: K.fingerprint(state) }); renderTip(); };
+  async function sendBackup() {
+    const body = JSON.stringify({ app: 'busking', version: 1, ...state }, null, 2);
+    const name = `버스킹-백업-${today()}`;
+    if (env.mobile && navigator.canShare) {
+      // 안드로이드 Chrome은 .json 공유를 막아서 .txt로 보낸다 (불러오기는 둘 다 가능)
+      const file = new File([body], `${name}.txt`, { type: 'text/plain' });
+      if (navigator.canShare({ files: [file] })) {
+        try {
+          await navigator.share({ files: [file] });
+          markBackup();
+          return toast('백업 파일을 보냈어요.');
+        } catch (e) {
+          if (e.name === 'AbortError') return; // 보내기를 취소함
+        }
+      }
+    }
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([body], { type: 'application/json' }));
+    a.download = `${name}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    if (env.inApp) return toast('파일이 생기지 않으면 Safari나 Chrome에서 열어 주세요.'); // 앱 안 브라우저는 내려받기를 막기도 한다
+    markBackup();
+    toast('백업 파일을 만들었어요. 내려받은 파일을 확인해 주세요.');
+  }
+
+  let installPrompt = null; // 안드로이드 Chrome이 주는 설치 창
+  addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installPrompt = e; });
+  addEventListener('appinstalled', () => { installPrompt = null; saveMeta({ installSnooze: Number.MAX_SAFE_INTEGER }); toast('홈 화면에 추가했어요. 이제 그 아이콘으로 열어 주세요.'); renderTip(); });
+  async function showInstall() {
+    if (installPrompt) {
+      const p = installPrompt;
+      installPrompt = null;
+      try { await p.prompt(); return; } catch { /* 설치 창이 안 뜨면 아래 방법을 안내한다 */ }
+    }
+    const n = K.ownSongs(state).length;
+    const steps = env.os === 'ios'
+      ? ['화면 아래나 위의 <b>공유 버튼</b>(네모에서 화살표가 나온 모양)을 누르세요. 안 보이면 <b>⋯</b>를 먼저 누르세요.', '목록을 내려 <b>홈 화면에 추가</b>를 누르세요.', '오른쪽 위 <b>추가</b>를 누르세요.', '앞으로는 홈 화면의 <b>버스킹</b> 아이콘으로 여세요.']
+      : ['오른쪽 위 <b>⋮</b> 메뉴를 누르세요.', '<b>홈 화면에 추가</b> 또는 <b>앱 설치</b>를 누르세요.', '앞으로는 홈 화면의 <b>버스킹</b> 아이콘으로 여세요.'];
+    // 아이폰은 Safari와 홈 화면 앱의 저장 공간이 나뉘어 있다
+    const carry = env.os === 'ios' && (n || state.saved.length)
+      ? `<div class="carry"><p>지금 등록한 ${n ? `${n}곡은` : '목록은'} 홈 화면 앱으로 저절로 옮겨지지 않아요. 먼저 백업 파일을 보내 두고, 홈 화면 앱에서 <b>백업 불러오기</b>를 눌러 주세요.</p><button class="btn" data-action="export">백업 파일 보내기</button></div>` : '';
+    $('#install-steps').innerHTML = `${carry}<ol class="steps">${steps.map((t) => `<li><span>${t}</span></li>`).join('')}</ol>`;
+    $('#install-dialog').showModal();
+  }
+  function openOutside() {
+    location.href = K.externalUrl(env, appUrl());
+  }
+
+  let shownTip = null;
+  let inAppClosed = false;
+  function renderTip() {
+    shownTip = K.pickTip({ env, installed: installed(), state, meta, now: Date.now(), inAppClosed });
+    const browser = env.os === 'ios' ? 'Safari' : 'Chrome';
+    const tips = {
+      inapp: () => ({
+        title: `${browser}에서 열어 주세요`,
+        text: `여기서 등록한 노래는 ${browser}에서 보이지 않아요.${K.ownSongs(state).length ? ' 이미 등록한 노래는 아래 ‘백업과 복원’에서 파일로 먼저 보내 주세요.' : ''}`,
+        action: K.externalUrl(env, appUrl()) ? ['open-outside', '다른 브라우저로 열기'] : ['copy-link', '주소 복사하기'],
+      }),
+      install: () => ({ title: '홈 화면에 추가해 주세요', text: '앱처럼 바로 열 수 있고, 노래도 더 안전하게 남아요.', action: ['show-install', '추가하는 방법'] }),
+      backup: () => ({
+        title: '노래를 백업해 두세요',
+        text: '휴대폰을 바꾸거나 잃어버려도 다시 불러올 수 있어요.',
+        action: ['export', env.mobile ? '백업 파일 보내기' : '백업 파일 만들기'],
+      }),
+    };
+    const box = $('#tip');
+    // 앱 안 브라우저 안내는 모든 화면에, 나머지는 ‘내 노래’에서만
+    box.hidden = !shownTip || (shownTip !== 'inapp' && currentView() !== 'songs');
+    if (box.hidden) return box.replaceChildren();
+    const { title, text: body, action } = tips[shownTip]();
+    box.innerHTML = `<b>${title}</b><p>${body}</p><div class="row"><button class="btn" data-action="${action[0]}">${action[1]}</button><button class="link" data-action="close-tip">나중에</button></div>`;
+  }
+  $('#export-button').textContent = env.mobile ? '백업 파일 보내기' : '백업 파일 만들기';
+  $('#install-button').hidden = !env.mobile || env.inApp || installed();
 
   /* ---------- 화면 전환 ---------- */
   const views = ['songs', 'gig', 'playlist', 'saved'];
@@ -649,6 +757,7 @@
     views.forEach((v) => { $(`#view-${v}`).hidden = v !== view; });
     $$('.tabs a').forEach((a) => (a.hash === `#${view}` ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current')));
     ({ songs: renderSongs, gig() {}, playlist: renderPlaylist, saved: renderSaved })[view]();
+    renderTip();
   }
   addEventListener('hashchange', () => { render(); scrollTo(0, 0); $(`#view-${currentView()} h1`).focus({ preventScroll: true }); });
   // 다른 창에서 바꾼 내용을 덮어쓰지 않도록 맞춘다
@@ -656,5 +765,6 @@
 
   fillGigForm();
   render();
+  askToKeep();
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
 })();

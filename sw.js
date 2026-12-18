@@ -1,6 +1,6 @@
 /* 인터넷이 되면 최신 파일을, 안 되면 저장해 둔 파일을 보여준다. */
-const CACHE = 'busking-v4';
-const FILES = ['./', 'css/style.css', 'js/recommend.js', 'js/app.js', 'manifest.webmanifest',
+const CACHE = 'busking-v5';
+const FILES = ['./', 'css/style.css', 'js/recommend.js', 'js/keep.js', 'js/app.js', 'manifest.webmanifest',
   'icons/icon.svg', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', (e) => {
