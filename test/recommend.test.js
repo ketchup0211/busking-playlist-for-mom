@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const R = require('../recommend.js');
+const R = require('../js/recommend.js');
 
 const gig = { date: '2026-10-10', ages: ['60대'], moods: ['추억의'], place: '공원', situation: '낮 버스킹', duration: 30 };
 const song = (id, extra) => ({ id, title: id, moods: [], ...extra });
